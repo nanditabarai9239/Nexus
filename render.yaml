@@ -1,0 +1,19 @@
+# Settings for render.com (New > Blueprint)
+services:
+  - type: web
+    name: nexus
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && python -m src.demo
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      # Makes Python give memory back sooner, which matters with only 512 MB
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false

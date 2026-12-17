@@ -1,9 +1,9 @@
 venv/
 __pycache__/
+.pytest_cache/
 *.pyc
 .env
 .DS_Store
-models/*.pkl
-!models/.gitkeep
+*.db
 data/*
 !data/customer_churn.csv
