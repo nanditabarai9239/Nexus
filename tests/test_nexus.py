@@ -266,3 +266,13 @@ def test_wide_rows_are_refused_however_they_are_hidden(visitor):
 def test_old_mac_line_endings():
     table = load_csv(b"x,y\r1,p\r2,q\r")
     assert table["x"].tolist() == [1, 2] and table["y"].tolist() == ["p", "q"]
+
+
+def test_files_with_a_bom():
+    assert list(load_csv("﻿x,y\n1,p\n".encode())) == ["x", "y"]
+    wide = ",".join(["a"] * 1_400_000)
+    for data in [f'﻿"x\n{wide}\n",y\n1,2\n', f"﻿{wide}\n1\n"]:
+        started = time.time()
+        with pytest.raises(ValueError):
+            load_csv(data.encode())
+        assert time.time() - started < 5

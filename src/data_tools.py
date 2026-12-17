@@ -23,20 +23,21 @@ def as_labels(column: pd.Series) -> pd.Series:
 
 def load_csv(data: bytes) -> pd.DataFrame:
     """Read CSV bytes and clean up the common problems in real files."""
-    # Check every row's width before pandas parses the file: a small file with one very wide row
-    # would otherwise keep the server busy for minutes. The csv module reads quotes, blank lines
-    # and every line ending the same way pandas does, and takes well under a second.
     try:
-        for row in csv.reader(io.StringIO(data.decode("latin-1"), newline="")):
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    # Check every row's width before pandas parses the file: a small file with one very wide row
+    # would otherwise keep the server busy for minutes. Both read the same text, and the csv module
+    # handles quotes, blank lines and every line ending the way pandas does, in well under a second.
+    try:
+        for row in csv.reader(io.StringIO(text, newline="")):
             if len(row) > MAX_COLUMNS:
                 raise ValueError(f"The limit is {MAX_ROWS:,} rows and {MAX_COLUMNS} columns.")
     except csv.Error:  # e.g. null bytes in a binary file
         raise ValueError("This file could not be read as a CSV.")
     try:
-        try:
-            df = pd.read_csv(io.BytesIO(data), encoding="utf-8-sig", nrows=MAX_ROWS + 1)
-        except UnicodeDecodeError:
-            df = pd.read_csv(io.BytesIO(data), encoding="latin-1", nrows=MAX_ROWS + 1)
+        df = pd.read_csv(io.StringIO(text, newline=""), nrows=MAX_ROWS + 1)
     except Exception:
         raise ValueError("This file could not be read as a CSV.")
 
