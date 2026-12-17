@@ -254,3 +254,15 @@ def test_agent_steps_are_read_with_or_without_the_json_fence():
         assert action.tool == "run_prediction" and action.tool_input == '{"tenure": 2}'
     assert parse('{"action": "Final Answer", "action_input": "Month-to-month"}').return_values["output"] == "Month-to-month"
     assert parse("Month-to-month churns most.").return_values["output"] == "Month-to-month churns most."
+
+
+def test_wide_rows_are_refused_however_they_are_hidden(visitor):
+    wide = ",".join(["a"] * 1_400_000)
+    for data in [f"\n{wide}\n1\n", f"   \n{wide}\n1\n", f'"x\ny",{wide}\n1\n', f"x,y\n{wide}\n"]:
+        started = time.time()
+        assert upload(visitor, data.encode(), "x").status_code == 400 and time.time() - started < 5
+
+
+def test_old_mac_line_endings():
+    table = load_csv(b"x,y\r1,p\r2,q\r")
+    assert table["x"].tolist() == [1, 2] and table["y"].tolist() == ["p", "q"]

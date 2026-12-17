@@ -23,11 +23,15 @@ def as_labels(column: pd.Series) -> pd.Series:
 
 def load_csv(data: bytes) -> pd.DataFrame:
     """Read CSV bytes and clean up the common problems in real files."""
-    # Count the columns in the first line before parsing: a small file with a huge header
-    # would otherwise keep the server busy for minutes
-    first_line = data.split(b"\n", 1)[0].decode("latin-1")
-    if len(next(csv.reader([first_line]), [])) > MAX_COLUMNS:
-        raise ValueError(f"The limit is {MAX_ROWS:,} rows and {MAX_COLUMNS} columns.")
+    # Check every row's width before pandas parses the file: a small file with one very wide row
+    # would otherwise keep the server busy for minutes. The csv module reads quotes, blank lines
+    # and every line ending the same way pandas does, and takes well under a second.
+    try:
+        for row in csv.reader(io.StringIO(data.decode("latin-1"), newline="")):
+            if len(row) > MAX_COLUMNS:
+                raise ValueError(f"The limit is {MAX_ROWS:,} rows and {MAX_COLUMNS} columns.")
+    except csv.Error:  # e.g. null bytes in a binary file
+        raise ValueError("This file could not be read as a CSV.")
     try:
         try:
             df = pd.read_csv(io.BytesIO(data), encoding="utf-8-sig", nrows=MAX_ROWS + 1)
