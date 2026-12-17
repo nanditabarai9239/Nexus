@@ -1,4 +1,5 @@
 """Reading a CSV and describing what is in it."""
+import csv
 import io
 
 import numpy as np
@@ -12,13 +13,26 @@ def is_text(column):
     return not pd.api.types.is_numeric_dtype(column) or pd.api.types.is_bool_dtype(column)
 
 
+def as_labels(column: pd.Series) -> pd.Series:
+    """The values of the column to predict as text, with 1 instead of 1.0. Empty cells are left out."""
+    column = column.dropna()
+    if not is_text(column) and (column % 1 == 0).all():
+        column = column.astype(int)
+    return column.astype(str)
+
+
 def load_csv(data: bytes) -> pd.DataFrame:
     """Read CSV bytes and clean up the common problems in real files."""
+    # Count the columns in the first line before parsing: a small file with a huge header
+    # would otherwise keep the server busy for minutes
+    first_line = data.split(b"\n", 1)[0].decode("latin-1")
+    if len(next(csv.reader([first_line]), [])) > MAX_COLUMNS:
+        raise ValueError(f"The limit is {MAX_ROWS:,} rows and {MAX_COLUMNS} columns.")
     try:
         try:
-            df = pd.read_csv(io.BytesIO(data), encoding="utf-8-sig")
+            df = pd.read_csv(io.BytesIO(data), encoding="utf-8-sig", nrows=MAX_ROWS + 1)
         except UnicodeDecodeError:
-            df = pd.read_csv(io.BytesIO(data), encoding="latin-1")
+            df = pd.read_csv(io.BytesIO(data), encoding="latin-1", nrows=MAX_ROWS + 1)
     except Exception:
         raise ValueError("This file could not be read as a CSV.")
 
@@ -108,8 +122,14 @@ def chart_for_two_columns(df: pd.DataFrame, var1: str, var2: str) -> dict:
     groups = data[var1]
     if not is_text(groups) and groups.nunique() > 8:
         # Split a number into up to 6 ranges with a similar number of rows in each
-        groups = pd.qcut(groups, 6, duplicates="drop").map(lambda r: f"{r.left:g} to {r.right:g}")
-        order = list(groups.cat.categories) if hasattr(groups, "cat") else sorted(groups.unique())
+        ranges = pd.qcut(groups, 6, duplicates="drop")
+        # qcut moves the lowest edge just below the smallest value, so start the first label at the real minimum
+        for digits in ("g", ".10g"):  # more digits if rounding made two labels the same
+            order = [f"{float(f'{groups.min():.4g}') if i == 0 else r.left:{digits}} to {r.right:{digits}}"
+                     for i, r in enumerate(ranges.cat.categories)]
+            if len(set(order)) == len(order):
+                break
+        groups = ranges.cat.rename_categories(order)
     else:
         order = sorted(groups.unique()) if not is_text(groups) else list(groups.value_counts().index[:10])
 
@@ -131,13 +151,15 @@ def split_into_groups(column: pd.Series):
         return {f"is {value:g}" if not is_text(column) else f"is {value}": column == value
                 for value in column.dropna().unique()}
     low, high = column.quantile(0.25), column.quantile(0.75)
+    if low >= high:  # e.g. mostly zeros: the two groups would be the same rows
+        return {}
     return {f"is {low:,.4g} or less": column <= low, f"is {high:,.4g} or more": column >= high}
 
 
 def find_patterns(df: pd.DataFrame, target: str, focus, ranked_columns: list, row_name: str) -> list:
     """Up to three sentences about what goes together with the target, most important columns first."""
     df = df[df[target].notna()]
-    labels = df[target].map(lambda v: f"{v:g}") if not is_text(df[target]) else df[target].astype(str)
+    labels = as_labels(df[target])  # the same text the model uses, so they can be compared with focus
     smallest = max(20, 0.02 * len(df))  # ignore groups too small to trust
     sentences = []
     for col in ranked_columns:

@@ -24,6 +24,8 @@ COOKIE = "nexus_visitor"
 
 # Training uses a lot of CPU and memory, so only one runs at a time
 training_lock = threading.Lock()
+# Requests run in parallel: without this, several AI requests at once could all pass the daily limit
+ai_limit_lock = threading.Lock()
 
 
 @asynccontextmanager
@@ -97,12 +99,13 @@ def use_ai_call(db: Session, visitor: Visitor):
     if not agent.has_api_key():
         raise HTTPException(503, "The AI assistant is not set up on this server.")
     recent = select(func.count()).select_from(AiCall).where(AiCall.created_at > now() - timedelta(days=1))
-    if db.scalar(recent.where(AiCall.visitor_id == visitor.id)) >= AI_CALLS_PER_VISITOR:
-        raise HTTPException(429, f"You have used your {AI_CALLS_PER_VISITOR} AI requests for today.")
-    if db.scalar(recent) >= AI_CALLS_TOTAL:
-        raise HTTPException(429, "The site has reached its AI limit for today. Everything else still works.")
-    db.add(AiCall(visitor_id=visitor.id))
-    db.commit()
+    with ai_limit_lock:
+        if db.scalar(recent.where(AiCall.visitor_id == visitor.id)) >= AI_CALLS_PER_VISITOR:
+            raise HTTPException(429, f"You have used your {AI_CALLS_PER_VISITOR} AI requests for today.")
+        if db.scalar(recent) >= AI_CALLS_TOTAL:
+            raise HTTPException(429, "The site has reached its AI limit for today. Everything else still works.")
+        db.add(AiCall(visitor_id=visitor.id))
+        db.commit()
 
 
 # ---------- API ----------
@@ -155,6 +158,8 @@ def upload_dataset(file: UploadFile = File(...), target_col: str = Form(...), st
     data = read_csv_upload(file)
     row_name = row_name.strip()[:30] or "rows"
     target_col = target_col.strip()
+    if len(target_col) > 200:  # the database keeps up to 200 characters
+        raise HTTPException(400, "The name of the column to predict is too long. The limit is 200 characters.")
     db.commit()  # don't hold a database connection open while training
     try:
         with training_lock:
@@ -192,7 +197,7 @@ def predict(req: PredictRequest, model: TrainedModel = Depends(get_model),
     known = {c["name"] for c in model.schema}
     inputs = {k: str(v)[:200] for k, v in req.inputs.items() if k in known and v not in (None, "")}
     db.add(Prediction(visitor_id=visitor.id, model_id=model.id, inputs=inputs,
-                      result=result["prediction"], confidence=result["confidence"]))
+                      result=result["prediction"][:200], confidence=result["confidence"]))
     db.commit()
     return {**result, "target_col": model.target_col, "focus_class": model.metrics["focus_class"]}
 

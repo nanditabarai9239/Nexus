@@ -16,7 +16,7 @@ from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from src.data_tools import find_patterns, find_unusable_columns, is_text
+from src.data_tools import as_labels, find_patterns, find_unusable_columns, is_text
 
 MIN_ROWS = 50
 MAX_CLASSES = 15
@@ -26,15 +26,13 @@ MIN_PER_CLASS = 10
 def prepare_target(column: pd.Series) -> pd.Series:
     """Check that the target is something we can classify, and return it as text labels."""
     column = column.dropna()
-    if not is_text(column) and (column % 1 == 0).all():
-        column = column.astype(int)  # show 1 instead of 1.0
     if not is_text(column) and column.nunique() > MAX_CLASSES:
         raise ValueError(f"'{column.name}' holds many different numbers. Nexus predicts categories "
                          "(like Yes/No), so choose a column with a few fixed values.")
-    labels = column.astype(str)
+    labels = as_labels(column)
     counts = labels.value_counts()
     if len(counts) < 2:
-        raise ValueError(f"'{column.name}' has only one value, so there is nothing to predict.")
+        raise ValueError(f"'{column.name}' needs at least two different values, so there is nothing to predict.")
     if len(counts) > MAX_CLASSES:
         raise ValueError(f"'{column.name}' has {len(counts)} different values. The limit is {MAX_CLASSES}.")
     if counts.min() < MIN_PER_CLASS:
@@ -80,7 +78,9 @@ def train(df: pd.DataFrame, target: str, strategy: str = "automl", row_name: str
         raise ValueError(f"There is no column called '{target}' in this file.")
 
     y = prepare_target(df[target])
-    X = df.loc[y.index].drop(columns=[target, *find_unusable_columns(df, target)])
+    # Check the columns only in the rows used for training: a column can be empty in exactly those rows
+    rows = df.loc[y.index]
+    X = rows.drop(columns=[target, *find_unusable_columns(rows, target)])
     if X.shape[1] == 0:
         raise ValueError("No usable columns are left to learn from.")
 

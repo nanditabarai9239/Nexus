@@ -5,6 +5,8 @@ Uses a temporary SQLite file, or the Postgres address in TEST_DATABASE_URL if it
 import io
 import os
 import tempfile
+import time
+from types import SimpleNamespace
 
 os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL") or f"sqlite:///{tempfile.mkdtemp()}/test.db"
 os.environ["GOOGLE_API_KEY"] = ""
@@ -199,3 +201,56 @@ def test_ai_limits(app, monkeypatch):
 def test_load_csv_counts_blank_cells():
     table = load_csv(b"a,b\n1, \n 2 ,x\n,y\n")
     assert table["a"].tolist()[:2] == [1, 2] and table.isna().sum().sum() == 2
+
+
+def test_huge_header_is_refused_quickly(visitor):
+    header = ",".join(["a"] * 1_400_000).encode()  # 2.8 MB: this froze the server for minutes before
+    started = time.time()
+    response = upload(visitor, header + b"\n", "c0")
+    assert response.status_code == 400 and time.time() - started < 5
+
+
+def test_number_classes_get_patterns(visitor):
+    table = flowers().assign(kind=lambda t: t.kind.map({"rose": 1_000_000, "lily": 2_000_000, "iris": 3_000_000}))
+    assert upload(visitor, table, "kind").status_code == 200
+    model = visitor.get("/api/model").json()
+    assert model["metrics"]["patterns"] and predict(visitor, petal=2).json()["prediction"] == "1000000"
+
+
+def test_chart_ranges_start_at_the_real_minimum(visitor):
+    chart = visitor.post("/api/chart", json={"var1": "tenure", "var2": "Churn"}).json()
+    assert chart["labels"][0].startswith("0 to")
+
+
+def test_column_empty_in_the_training_rows(visitor):
+    table = flowers()
+    table["kind"] = table["kind"].where(table.index >= 30)  # no answer in the first 30 rows
+    table["late"] = np.where(table.index < 30, 1.0, np.nan)  # filled only where there is no answer
+    assert upload(visitor, table, "kind").status_code == 200
+
+
+def test_long_names(visitor):
+    long_name = "n" * 250
+    assert upload(visitor, flowers().rename(columns={"kind": long_name}), long_name).status_code == 400
+    long_label = flowers().assign(kind=lambda t: t.kind.replace("rose", "r" * 250))
+    assert upload(visitor, long_label, "kind").status_code == 200
+    assert predict(visitor, petal=2).json()["prediction"] == "r" * 250
+
+
+def test_gemini_answer_in_parts_is_joined():
+    part = lambda text: SimpleNamespace(text=text)
+    answer = SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part("Month-to-month "),
+                                                                                    part("churns most.")]))])
+    assert server.agent.reply_text(answer) == "Month-to-month churns most."
+    with pytest.raises(ValueError):
+        server.agent.reply_text(SimpleNamespace(candidates=[]))
+
+
+def test_agent_steps_are_read_with_or_without_the_json_fence():
+    parse = server.agent.ActionParser().parse
+    step = '{"action": "run_prediction", "action_input": "{\\"tenure\\": 2}"}'
+    for reply in [f"```json\n{step}\n```", f"<div>\n  <action>\n    {step}\n  </action>\n</div>", f"岨:~{{!{step}!~}}"]:
+        action = parse(reply)
+        assert action.tool == "run_prediction" and action.tool_input == '{"tenure": 2}'
+    assert parse('{"action": "Final Answer", "action_input": "Month-to-month"}').return_values["output"] == "Month-to-month"
+    assert parse("Month-to-month churns most.").return_values["output"] == "Month-to-month churns most."
